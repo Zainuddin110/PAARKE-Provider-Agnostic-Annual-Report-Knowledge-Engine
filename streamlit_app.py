@@ -8,6 +8,7 @@ import streamlit as st
 from app.config import Settings
 from app.engine.qa_engine import AnnualReportQAEngine
 from app.llm.base import LLMConfigurationError, LLMProviderError
+from app.llm.factory import create_llm_provider
 
 
 def _sync_streamlit_secrets_to_env() -> None:
@@ -21,7 +22,7 @@ def _sync_streamlit_secrets_to_env() -> None:
 
 
 @st.cache_resource
-def _get_engine() -> tuple[Settings, AnnualReportQAEngine]:
+def _get_engine(_cache_bust: str = "v2") -> tuple[Settings, AnnualReportQAEngine]:
     _sync_streamlit_secrets_to_env()
     settings = Settings.from_env()
     return settings, AnnualReportQAEngine(settings)
@@ -134,11 +135,15 @@ def main() -> None:
         assert selected_doc is not None
         with st.spinner(f"Retrieving context & querying {selected_provider.upper()}..."):
             try:
+                provider = create_llm_provider(
+                    settings,
+                    provider_override=selected_provider,
+                    api_key_override=pasted_api_key.strip() or None,
+                )
                 resp = engine.query(
                     doc_id=selected_doc.doc_id,
                     question=question,
-                    provider_override=selected_provider,
-                    api_key_override=pasted_api_key.strip() or None,
+                    llm_provider=provider,
                 )
                 st.session_state["last_response"] = resp
             except (LLMConfigurationError, LLMProviderError, ValueError) as exc:
