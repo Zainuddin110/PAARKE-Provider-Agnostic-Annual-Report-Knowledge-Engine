@@ -7,8 +7,28 @@ import streamlit as st
 
 from app.config import Settings
 from app.engine.qa_engine import AnnualReportQAEngine
-from app.llm.base import LLMConfigurationError, LLMProviderError
+from app.llm.anthropic_provider import AnthropicProvider
+from app.llm.base import LLMConfigurationError, LLMProvider, LLMProviderError
 from app.llm.factory import create_llm_provider
+from app.llm.gemini_provider import GeminiProvider
+from app.llm.openai_provider import OpenAIProvider
+
+
+def _build_provider_from_ui(
+    settings: Settings,
+    selected_provider: str,
+    pasted_api_key: str,
+) -> LLMProvider:
+    key = pasted_api_key.strip()
+    if not key:
+        return create_llm_provider(settings, provider_override=selected_provider)
+    if selected_provider == "openai":
+        return OpenAIProvider(api_key=key, model=settings.openai_model)
+    if selected_provider == "gemini":
+        return GeminiProvider(api_key=key, model=settings.gemini_model)
+    if selected_provider == "anthropic":
+        return AnthropicProvider(api_key=key, model=settings.anthropic_model)
+    return create_llm_provider(settings, provider_override=selected_provider)
 
 
 def _sync_streamlit_secrets_to_env() -> None:
@@ -135,11 +155,7 @@ def main() -> None:
         assert selected_doc is not None
         with st.spinner(f"Retrieving context & querying {selected_provider.upper()}..."):
             try:
-                provider = create_llm_provider(
-                    settings,
-                    provider_override=selected_provider,
-                    api_key_override=pasted_api_key.strip() or None,
-                )
+                provider = _build_provider_from_ui(settings, selected_provider, pasted_api_key)
                 resp = engine.query(
                     doc_id=selected_doc.doc_id,
                     question=question,
