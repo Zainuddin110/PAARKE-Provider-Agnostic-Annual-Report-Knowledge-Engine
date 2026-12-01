@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Annual Report Knowledge Engine | Audit-Grade Q&amp;A</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-badge">AR</div>
+        <div>
+          <h1>Annual Report Knowledge Engine</h1>
+          <p class="subtitle">Local PyMuPDF Extraction &middot; Table-Preserving Chunking &middot; Provider-Agnostic Audit Q&amp;A</p>
+        </div>
+      </div>
+      <div class="provider-status" id="providerStatus">
+        <span class="pill pill-neutral">Default Provider: <strong>{{ default_provider | upper }}</strong></span>
+      </div>
+    </div>
+  </header>
+
+  <main class="layout">
+    <aside class="sidebar">
+      <section class="card">
+        <h2>1. Upload Annual Report PDF</h2>
+        <p class="hint">Parsed strictly locally via PyMuPDF (<code>fitz</code>). Raw PDFs are never sent to LLM APIs.</p>
+        <form id="uploadForm" class="upload-form">
+          <label class="file-drop" for="pdfInput">
+            <input type="file" id="pdfInput" accept=".pdf" required />
+            <span id="fileNameLabel">Choose corporate Annual Report (.pdf)</span>
+          </label>
+          <button type="submit" class="btn btn-primary" id="uploadBtn">Extract &amp; Index PDF</button>
+        </form>
+        <div id="uploadStatus" class="status-msg hidden"></div>
+      </section>
+
+      <section class="card">
+        <div class="card-header-row">
+          <h2>2. Indexed Reports</h2>
+          <button type="button" class="btn btn-ghost btn-sm" id="refreshDocsBtn">Refresh</button>
+        </div>
+        <div id="docList" class="doc-list">
+          <p class="empty-state">No reports indexed yet.</p>
+        </div>
+      </section>
+
+      <section class="card" id="inspectorCard">
+        <div class="card-header-row">
+          <h2>Extracted Tables</h2>
+          <button type="button" class="btn btn-ghost btn-sm" id="inspectTablesBtn" disabled>Preview</button>
+        </div>
+        <div id="tablePreviewList" class="table-preview-list">
+          <p class="empty-state">Select a report to inspect extracted financial tables.</p>
+        </div>
+      </section>
+    </aside>
+
+    <section class="workspace">
+      <section class="card query-card">
+        <div class="card-header-row">
+          <h2>3. Audit Query</h2>
+          <div class="controls-inline">
+            <label for="providerSelect">LLM Provider:</label>
+            <select id="providerSelect">
+              {% for name, info in providers.items() %}
+              <option value="{{ name }}" {% if name == default_provider %}selected{% endif %}>
+                {{ name | upper }} ({{ info.model }}){% if not info.configured %} [key not in .env]{% endif %}
+              </option>
+              {% endfor %}
+            </select>
+          </div>
+        </div>
+
+        <form id="queryForm">
+          <textarea
+            id="questionInput"
+            rows="3"
+            placeholder="Ask a specific financial or governance question (e.g., 'What was consolidated revenue from operations in FY 2023-24 vs FY 2022-23?')"
+            required
+          ></textarea>
+          <div class="query-actions">
+            <div class="active-doc-label" id="activeDocLabel">Selected report: None</div>
+            <button type="submit" class="btn btn-primary" id="askBtn" disabled>Run Audit Query</button>
+          </div>
+        </form>
+        <div id="queryError" class="status-msg error hidden"></div>
+      </section>
+
+      <section id="resultSection" class="hidden">
+        <section class="card answer-card">
+          <div class="card-header-row">
+            <h2>Audit Response</h2>
+            <div class="meta-badges" id="responseMeta"></div>
+          </div>
+          <div id="answerBody" class="answer-body"></div>
+        </section>
+
+        <section class="card">
+          <div class="card-header-row">
+            <h2>Source Citations &amp; Verbatim Excerpts</h2>
+            <span class="hint">Verified against extracted PyMuPDF chunks</span>
+          </div>
+          <div id="citationsList" class="citations-list"></div>
+        </section>
+
+        <details class="card audit-details">
+          <summary>Retrieved Context Chunks (Audit Trail)</summary>
+          <div id="retrievedChunksList" class="retrieved-list"></div>
+        </details>
+      </section>
+    </section>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
