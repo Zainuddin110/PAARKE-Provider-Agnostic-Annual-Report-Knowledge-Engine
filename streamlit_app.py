@@ -93,9 +93,8 @@ def main() -> None:
     provider_names = list(providers_info.keys())
     default_p_idx = provider_names.index(settings.llm_provider) if settings.llm_provider in provider_names else 0
 
-    col_title, col_prov = st.columns([3, 1.4])
-    with col_title:
-        st.subheader("3. Audit Query")
+    st.subheader("3. Provider & Audit Query")
+    col_prov, col_key = st.columns([1.1, 1.9])
     with col_prov:
         selected_provider = st.selectbox(
             "LLM Provider",
@@ -103,9 +102,25 @@ def main() -> None:
             index=default_p_idx,
             format_func=lambda p: (
                 f"{p.upper()} ({providers_info[p]['model']})"
-                + ("" if providers_info[p]["configured"] else " [key missing]")
+                + ("" if providers_info[p]["configured"] else " [no env key]")
             ),
         )
+    with col_key:
+        pasted_api_key = st.text_input(
+            f"{selected_provider.upper()} API Key (optional)",
+            type="password",
+            placeholder="Paste API key here, or leave blank to use .env / Streamlit Secrets",
+            help="Kept only in your active browser session memory; never written to disk.",
+        )
+
+    has_pasted_key = bool(pasted_api_key and pasted_api_key.strip())
+    has_env_key = bool(providers_info[selected_provider]["configured"])
+    if has_pasted_key:
+        st.caption(f"Key status: Using pasted {selected_provider.upper()} API key for this session.")
+    elif has_env_key:
+        st.caption(f"Key status: Using {selected_provider.upper()} API key from `.env` / Streamlit Secrets.")
+    else:
+        st.warning(f"No {selected_provider.upper()} key found in `.env` / Secrets. Paste an API key above to run queries.")
 
     question = st.text_area(
         "Enter your financial or governance question",
@@ -113,7 +128,8 @@ def main() -> None:
         height=95,
     )
 
-    run_disabled = selected_doc is None or not question.strip()
+    has_any_key = has_pasted_key or has_env_key
+    run_disabled = selected_doc is None or not question.strip() or not has_any_key
     if st.button("Run Audit Query", type="primary", disabled=run_disabled):
         assert selected_doc is not None
         with st.spinner(f"Retrieving context & querying {selected_provider.upper()}..."):
@@ -122,6 +138,7 @@ def main() -> None:
                     doc_id=selected_doc.doc_id,
                     question=question,
                     provider_override=selected_provider,
+                    api_key_override=pasted_api_key.strip() or None,
                 )
                 st.session_state["last_response"] = resp
             except (LLMConfigurationError, LLMProviderError, ValueError) as exc:

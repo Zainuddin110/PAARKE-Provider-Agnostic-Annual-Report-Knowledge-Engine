@@ -88,3 +88,15 @@ def test_adapters_invoke_official_sdks_with_text_only() -> None:
         res = AnthropicProvider(api_key="ant-x", model="claude-sonnet-4-20250514").generate(req)
         assert res.text == '{"found": true}'
         assert res.provider == "anthropic"
+
+
+def test_api_key_override_takes_precedence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    env_file = tmp_path / ".env"
+    env_file.write_text("LLM_PROVIDER=openai\n", encoding="utf-8")
+    settings = Settings.from_env(env_file=env_file, override=True)
+
+    with patch("app.llm.openai_provider.OpenAI") as mock_oai:
+        provider = create_llm_provider(settings, provider_override="openai", api_key_override="sk-pasted-session")
+        assert provider.provider_name == "openai"
+        mock_oai.assert_called_once_with(api_key="sk-pasted-session")

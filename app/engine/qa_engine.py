@@ -116,6 +116,7 @@ class AnnualReportQAEngine:
         top_k: int | None = None,
         llm_provider: LLMProvider | None = None,
         enable_multihop: bool = True,
+        api_key_override: str | None = None,
     ) -> QAResponse:
         """Answer a financial question strictly from indexed PyMuPDF chunks."""
         clean_q = question.strip()
@@ -131,6 +132,7 @@ class AnnualReportQAEngine:
             self.settings,
             provider_override=provider_override,
             model_override=model_override,
+            api_key_override=api_key_override,
         )
 
         if not initial_retrieved and not enable_multihop:
