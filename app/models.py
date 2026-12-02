@@ -17,7 +17,12 @@ class ExtractedTable(BaseModel):
     rows: list[list[str]] = Field(default_factory=list)
     markdown: str
     bbox: tuple[float, float, float, float]
-    detection_method: Literal["pymupdf_find_tables", "layout_grid"] = "pymupdf_find_tables"
+    detection_method: Literal[
+        "pymupdf_find_tables",
+        "layout_grid",
+        "vector_chart",
+        "raster_chart_ocr",
+    ] = "pymupdf_find_tables"
 
 
 class ExtractedBlock(BaseModel):

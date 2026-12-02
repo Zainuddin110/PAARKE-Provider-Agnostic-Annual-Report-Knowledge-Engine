@@ -18,7 +18,10 @@ try:
 except ImportError:  # pragma: no cover - fallback for older PyMuPDF releases
     import fitz  # type: ignore[no-redef]
 
+from app.extraction.chart_extractor import LocalChartExtractor
 from app.models import ExtractedBlock, ExtractedTable, PageContent
+
+_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
 _FINANCIAL_SECTION_PATTERNS = [
     re.compile(r"\b(independent\s+auditor['’]?s\s+report)\b", re.IGNORECASE),
@@ -47,7 +50,8 @@ _UNIT_OR_YEAR_RE = re.compile(
 def _clean_cell_text(text: str | None) -> str:
     if not text:
         return ""
-    lines = [re.sub(r"\s+", " ", ln).strip() for ln in str(text).splitlines()]
+    cleaned = _CTRL_RE.sub("", str(text))
+    lines = [re.sub(r"\s+", " ", ln).strip() for ln in cleaned.splitlines()]
     joined = " ".join(ln for ln in lines if ln)
     return joined.replace("|", "\\|").strip()
 
@@ -94,10 +98,12 @@ def _is_numeric_or_dash(text: str) -> bool:
 
 
 class PyMuPDFExtractor:
-    """Extracts structured text, headings, and intact financial tables via PyMuPDF only."""
+    """Extracts structured text, headings, intact tables, and local charts via PyMuPDF."""
 
-    def __init__(self, max_pages: int | None = None) -> None:
+    def __init__(self, max_pages: int | None = None, enable_charts: bool = True) -> None:
         self.max_pages = max_pages
+        self.enable_charts = enable_charts
+        self.chart_extractor = LocalChartExtractor() if enable_charts else None
 
     def extract_pdf(self, pdf_path: str | Path) -> list[PageContent]:
         """Extract all pages from a local PDF strictly using PyMuPDF (fitz)."""
@@ -126,6 +132,7 @@ class PyMuPDFExtractor:
 
                 page = doc[page_idx]
                 page_content, current_section, current_path = self._extract_page(
+                    doc=doc,
                     page=page,
                     page_number=page_num,
                     body_font_size=body_font_size,
@@ -180,6 +187,7 @@ class PyMuPDFExtractor:
 
     def _extract_page(
         self,
+        doc: fitz.Document,
         page: fitz.Page,
         page_number: int,
         body_font_size: float,
@@ -222,6 +230,21 @@ class PyMuPDFExtractor:
             table_bboxes=table_bboxes,
         )
 
+        # 3b. Extract vector and calibrated raster charts strictly locally (no external LLM)
+        if self.chart_extractor is not None:
+            chart_tables = self.chart_extractor.extract_charts(
+                doc=doc,
+                page=page,
+                words=words,
+                page_number=page_number,
+                section_header=current_section,
+                existing_bboxes=table_bboxes,
+                start_table_index=len(tables) + 1,
+            )
+            for ch in chart_tables:
+                tables.append(ch)
+                table_bboxes.append(ch.bbox)
+
         # 4. Extract headings & narrative text blocks outside all table bounding boxes
         non_table_blocks: list[ExtractedBlock] = []
         printed_page_label: str | None = None
@@ -239,7 +262,7 @@ class PyMuPDFExtractor:
                     continue
                 spans = line.get("spans", [])
                 line_text = "".join(s.get("text", "") for s in spans)
-                line_text = re.sub(r"\s+", " ", line_text).strip()
+                line_text = re.sub(r"\s+", " ", _CTRL_RE.sub("", line_text)).strip()
                 if not line_text:
                     continue
                 weighted_sizes = [
@@ -316,7 +339,8 @@ class PyMuPDFExtractor:
         table_blocks: list[ExtractedBlock] = []
         for tbl in tables:
             tbl.section_header = self._nearest_section_above(tbl.bbox, non_table_blocks, current_section)
-            tbl.title = self._find_table_title(tbl.bbox, non_table_blocks)
+            if not tbl.title:
+                tbl.title = self._find_table_title(tbl.bbox, non_table_blocks)
             tbl_text = f"**{tbl.title}**\n{tbl.markdown}" if tbl.title else tbl.markdown
             table_blocks.append(
                 ExtractedBlock(
@@ -463,6 +487,36 @@ class PyMuPDFExtractor:
             normalized = [[r[c] if c < len(r) else "" for c in keep_cols] for r in cleaned_rows]
             bbox = tuple(float(v) for v in tbl.bbox)
 
+            # Split side-by-side panels accidentally merged by find_tables (wide >= 65pt actual word gap)
+            split_groups = self._split_wide_column_gap(tbl, keep_cols, words)
+            if len(split_groups) > 1:
+                for grp in split_groups:
+                    sub_norm = [[r[c] for c in grp] for r in normalized]
+                    sub_headers = sub_norm[0]
+                    sub_body = sub_norm[1:]
+                    sub_cols = [keep_cols[c] for c in grp]
+                    sub_bbox = self._subtable_bbox(tbl, sub_cols, bbox)
+                    if any(_is_numeric_or_dash(cell) or bool(re.search(r"\d", cell)) for cell in sub_headers[1:]):
+                        rec = self._recover_header_row_above(tbl, sub_cols, sub_bbox, words)
+                        if rec is not None:
+                            sub_headers, new_top = rec
+                            sub_body = sub_norm
+                            sub_bbox = (sub_bbox[0], min(sub_bbox[1], new_top), sub_bbox[2], sub_bbox[3])
+                    tables.append(
+                        ExtractedTable(
+                            table_id=f"p{page_number}_t{len(tables) + 1}",
+                            page_number=page_number,
+                            section_header=section_header,
+                            headers=sub_headers,
+                            rows=sub_body,
+                            markdown=_rows_to_markdown(sub_headers, sub_body),
+                            bbox=sub_bbox,
+                            detection_method="pymupdf_find_tables",
+                        )
+                    )
+                    table_bboxes.append(sub_bbox)
+                continue
+
             # If PyMuPDF's first row already contains numeric figures (e.g., NET SALES | $ 84,284),
             # recover the unbordered year/column header line immediately above the table top edge.
             if any(_is_numeric_or_dash(cell) or bool(re.search(r"\d", cell)) for cell in normalized[0][1:]):
@@ -493,6 +547,80 @@ class PyMuPDFExtractor:
             )
             tables.append(table_obj)
             table_bboxes.append(bbox)
+
+    def _split_wide_column_gap(self, tbl, keep_cols: list[int], words: list) -> list[list[int]]:
+        """Split a find_tables result if a >= 65pt horizontal word-gap separates >= 2-col panels."""
+        if len(keep_cols) < 4 or not getattr(tbl, "rows", None):
+            return [list(range(len(keep_cols)))]
+
+        tb = tuple(float(v) for v in tbl.bbox)
+        table_words = [
+            (float(w[0]), float(w[1]), float(w[2]), float(w[3]))
+            for w in words
+            if (tb[0] - 4.0) <= float(w[0]) and float(w[2]) <= (tb[2] + 4.0)
+            and (tb[1] - 4.0) <= float(w[1]) and float(w[3]) <= (tb[3] + 4.0)
+            and str(w[4]).strip()
+        ]
+
+        col_word_spans: list[tuple[float, float] | None] = []
+        for col_idx in keep_cols:
+            cell_boxes = [
+                row.cells[col_idx]
+                for row in tbl.rows
+                if col_idx < len(row.cells) and row.cells[col_idx] is not None
+            ]
+            if not cell_boxes:
+                col_word_spans.append(None)
+                continue
+            cx0 = min(float(c[0]) for c in cell_boxes)
+            cx1 = max(float(c[2]) for c in cell_boxes)
+            matched = [
+                w for w in table_words
+                if (cx0 - 2.0) <= ((w[0] + w[2]) / 2.0) <= (cx1 + 2.0)
+            ]
+            if matched:
+                # Group words by visual row (y-mid) and use median row left/right edge so a single wide header doesn't bridge a gutter
+                row_x0s: dict[int, list[float]] = {}
+                row_x1s: dict[int, list[float]] = {}
+                for w in matched:
+                    rk = int(round((w[1] + w[3]) / 12.0))
+                    row_x0s.setdefault(rk, []).append(w[0])
+                    row_x1s.setdefault(rk, []).append(w[2])
+                med_x0 = float(median([min(vals) for vals in row_x0s.values()]))
+                med_x1 = float(median([max(vals) for vals in row_x1s.values()]))
+                col_word_spans.append((med_x0, med_x1))
+            else:
+                col_word_spans.append((cx0, cx1))
+
+        groups: list[list[int]] = [[0]]
+        for i in range(1, len(keep_cols)):
+            prev_span = col_word_spans[i - 1]
+            cur_span = col_word_spans[i]
+            if prev_span and cur_span and (cur_span[0] - prev_span[1]) >= 65.0:
+                groups.append([i])
+            else:
+                groups[-1].append(i)
+
+        if len(groups) > 1 and all(len(g) >= 2 for g in groups):
+            return groups
+        return [list(range(len(keep_cols)))]
+
+    def _subtable_bbox(
+        self,
+        tbl,
+        sub_cols: list[int],
+        fallback: tuple[float, float, float, float],
+    ) -> tuple[float, float, float, float]:
+        xs0, xs1 = [], []
+        for row in tbl.rows:
+            for ci in sub_cols:
+                c = row.cells[ci] if ci < len(row.cells) else None
+                if c is not None:
+                    xs0.append(float(c[0]))
+                    xs1.append(float(c[2]))
+        if xs0 and xs1:
+            return (min(xs0), fallback[1], max(xs1), fallback[3])
+        return fallback
 
     def _recover_header_row_above(
         self,
@@ -599,7 +727,7 @@ class PyMuPDFExtractor:
         # Filter out words inside already-detected ruled tables or extreme headers/footers
         filtered_words = []
         for w in words:
-            x0, y0, x1, y1, text = float(w[0]), float(w[1]), float(w[2]), float(w[3]), str(w[4])
+            x0, y0, x1, y1, text = float(w[0]), float(w[1]), float(w[2]), float(w[3]), _CTRL_RE.sub("", str(w[4]))
             if y1 < page_height * 0.05 or y0 > page_height * 0.945:
                 continue
             if any(_bbox_contains_center(tb, (x0, y0, x1, y1)) for tb in existing_bboxes):
@@ -607,6 +735,49 @@ class PyMuPDFExtractor:
             if text.strip():
                 filtered_words.append((x0, y0, x1, y1, text.strip()))
 
+        if not filtered_words:
+            return
+
+        # Only split side-by-side layout if BOTH halves independently carry numeric financial figures
+        # (so a wide single table with left-aligned labels and right-aligned numbers is never split).
+        mid_x = page_width / 2.0
+        left_words = [w for w in filtered_words if w[2] <= mid_x + 8.0]
+        right_words = [w for w in filtered_words if w[0] >= mid_x - 8.0]
+        crossing_words = [w for w in filtered_words if w[0] < mid_x - 8.0 and w[2] > mid_x + 8.0]
+        left_nums = sum(1 for w in left_words if _is_numeric_or_dash(w[4]))
+        right_nums = sum(1 for w in right_words if _is_numeric_or_dash(w[4]))
+
+        if (
+            len(left_words) >= 12
+            and len(right_words) >= 12
+            and left_nums >= 3
+            and right_nums >= 3
+            and len(crossing_words) <= 6
+        ):
+            y_left = (min(w[1] for w in left_words), max(w[3] for w in left_words))
+            y_right = (min(w[1] for w in right_words), max(w[3] for w in right_words))
+            if (min(y_left[1], y_right[1]) - max(y_left[0], y_right[0])) > 30.0:
+                self._extract_layout_tables_in_zone(
+                    left_words, page_number, page_width, section_header, tables, table_bboxes
+                )
+                self._extract_layout_tables_in_zone(
+                    right_words, page_number, page_width, section_header, tables, table_bboxes
+                )
+                return
+
+        self._extract_layout_tables_in_zone(
+            filtered_words, page_number, page_width, section_header, tables, table_bboxes
+        )
+
+    def _extract_layout_tables_in_zone(
+        self,
+        filtered_words: list[tuple[float, float, float, float, str]],
+        page_number: int,
+        page_width: float,
+        section_header: str,
+        tables: list[ExtractedTable],
+        table_bboxes: list[tuple[float, float, float, float]],
+    ) -> None:
         if not filtered_words:
             return
 
