@@ -10,6 +10,7 @@ from __future__ import annotations
 import math
 import re
 from collections import Counter
+from collections.abc import Callable
 from pathlib import Path
 from statistics import median
 
@@ -105,7 +106,11 @@ class PyMuPDFExtractor:
         self.enable_charts = enable_charts
         self.chart_extractor = LocalChartExtractor() if enable_charts else None
 
-    def extract_pdf(self, pdf_path: str | Path) -> list[PageContent]:
+    def extract_pdf(
+        self,
+        pdf_path: str | Path,
+        progress_callback: Callable[[int, int, str], None] | None = None,
+    ) -> list[PageContent]:
         """Extract all pages from a local PDF strictly using PyMuPDF (fitz)."""
         path = Path(pdf_path)
         if not path.exists():
@@ -140,6 +145,8 @@ class PyMuPDFExtractor:
                     current_path=current_path,
                 )
                 pages.append(page_content)
+                if progress_callback is not None:
+                    progress_callback(page_num, limit, current_section)
 
             return pages
         finally:

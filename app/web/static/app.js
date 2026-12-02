@@ -8,6 +8,9 @@ const fileNameLabel = document.getElementById("fileNameLabel");
 const uploadForm = document.getElementById("uploadForm");
 const uploadBtn = document.getElementById("uploadBtn");
 const uploadStatus = document.getElementById("uploadStatus");
+const uploadProgressWrap = document.getElementById("uploadProgressWrap");
+const uploadProgressFill = document.getElementById("uploadProgressFill");
+const uploadProgressText = document.getElementById("uploadProgressText");
 const docList = document.getElementById("docList");
 const refreshDocsBtn = document.getElementById("refreshDocsBtn");
 const inspectTablesBtn = document.getElementById("inspectTablesBtn");
@@ -149,21 +152,50 @@ uploadForm.addEventListener("submit", async (e) => {
   if (!file) return;
 
   uploadBtn.disabled = true;
-  showUploadStatus("Extracting text & financial tables locally with PyMuPDF...", "info");
+  uploadStatus.classList.add("hidden");
+  uploadProgressWrap.classList.remove("hidden");
+  uploadProgressFill.style.width = "2%";
+  uploadProgressText.textContent = "Uploading PDF and starting PyMuPDF extraction...";
 
   const formData = new FormData();
   formData.append("file", file);
 
   try {
-    const res = await fetch("/api/documents/upload", {
+    const startRes = await fetch("/api/documents/upload-async", {
       method: "POST",
       body: formData,
     });
-    const data = await res.json();
-    if (!res.ok) {
-      throw new Error(data.detail || "Upload failed");
+    const startData = await startRes.json();
+    if (!startRes.ok) {
+      throw new Error(startData.detail || "Upload failed");
     }
-    const doc = data.document;
+
+    const jobId = startData.job_id;
+    let doc = null;
+    while (true) {
+      await new Promise((r) => setTimeout(r, 400));
+      const jobRes = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`);
+      const job = await jobRes.json();
+      if (!jobRes.ok) {
+        throw new Error(job.detail || "Progress check failed");
+      }
+
+      if (job.total_pages > 0) {
+        uploadProgressFill.style.width = `${job.percent}%`;
+        uploadProgressText.textContent = `Extracting page ${job.current_page} of ${job.total_pages} (${job.percent}%) · ${job.section || ""}`;
+      }
+
+      if (job.status === "done") {
+        doc = job.document;
+        break;
+      }
+      if (job.status === "error") {
+        throw new Error(job.error || "Extraction failed");
+      }
+    }
+
+    uploadProgressFill.style.width = "100%";
+    uploadProgressText.textContent = "Extraction & indexing complete!";
     showUploadStatus(
       `Indexed "${doc.filename}": ${doc.total_pages} pages, ${doc.total_tables} tables, ${doc.total_chunks} chunks.`,
       "success"
@@ -171,6 +203,7 @@ uploadForm.addEventListener("submit", async (e) => {
     await loadDocuments();
     selectDocument(doc);
   } catch (err) {
+    uploadProgressWrap.classList.add("hidden");
     showUploadStatus(err.message, "error");
   } finally {
     uploadBtn.disabled = false;

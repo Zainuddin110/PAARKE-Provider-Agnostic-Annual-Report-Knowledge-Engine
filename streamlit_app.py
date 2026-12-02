@@ -42,7 +42,7 @@ def _sync_streamlit_secrets_to_env() -> None:
 
 
 @st.cache_resource
-def _get_engine(_cache_bust: str = "v2") -> tuple[Settings, AnnualReportQAEngine]:
+def _get_engine(_cache_bust: str = "v3") -> tuple[Settings, AnnualReportQAEngine]:
     _sync_streamlit_secrets_to_env()
     settings = Settings.from_env()
     return settings, AnnualReportQAEngine(settings)
@@ -69,8 +69,22 @@ def main() -> None:
 
         uploaded = st.file_uploader("Choose corporate Annual Report (.pdf)", type=["pdf"])
         if uploaded is not None and st.button("Extract & Index PDF", type="primary", use_container_width=True):
-            with st.spinner("Extracting text & financial tables locally with PyMuPDF..."):
-                meta = engine.ingest_pdf_bytes(uploaded.name, uploaded.getvalue())
+            progress_bar = st.progress(0, text="Starting local PyMuPDF extraction...")
+
+            def _on_progress(page_num: int, total_pages: int, section: str) -> None:
+                pct = min(100, int(round((page_num / max(1, total_pages)) * 100)))
+                short_sec = (section[:36] + "...") if len(section) > 39 else section
+                progress_bar.progress(
+                    pct,
+                    text=f"Extracting page {page_num} of {total_pages} ({pct}%) · {short_sec}",
+                )
+
+            meta = engine.ingest_pdf_bytes(
+                uploaded.name,
+                uploaded.getvalue(),
+                progress_callback=_on_progress,
+            )
+            progress_bar.progress(100, text="Extraction & indexing complete!")
             st.success(
                 f"Indexed **{meta.filename}**: {meta.total_pages} pages, "
                 f"{meta.total_tables} tables, {meta.total_chunks} chunks."

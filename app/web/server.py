@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import threading
+import uuid
 from pathlib import Path
 
 import uvicorn
@@ -40,6 +42,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.settings = cfg
     app.state.engine = engine
+    app.state.upload_jobs: dict[str, dict] = {}
+    app.state.jobs_lock = threading.Lock()
 
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
     templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
@@ -93,6 +97,83 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=500, detail=f"Failed to parse PDF with PyMuPDF: {exc}") from exc
 
         return {"document": meta.model_dump()}
+
+    @app.post("/api/documents/upload-async")
+    async def upload_document_async(
+        file: UploadFile = File(...),
+        force_reindex: bool = Query(default=False),
+    ) -> dict:
+        if not file.filename or not file.filename.lower().endswith(".pdf"):
+            raise HTTPException(status_code=400, detail="Only .pdf Annual Report files are supported.")
+        content = await file.read()
+        if not content:
+            raise HTTPException(status_code=400, detail="Uploaded PDF file is empty.")
+
+        job_id = uuid.uuid4().hex[:12]
+        filename = file.filename
+        with app.state.jobs_lock:
+            app.state.upload_jobs[job_id] = {
+                "job_id": job_id,
+                "filename": filename,
+                "status": "running",
+                "current_page": 0,
+                "total_pages": 0,
+                "percent": 0,
+                "section": "Starting PyMuPDF...",
+                "document": None,
+                "error": None,
+            }
+
+        def _worker() -> None:
+            def _on_progress(page_num: int, total_pages: int, section: str) -> None:
+                pct = min(100, int(round((page_num / max(1, total_pages)) * 100)))
+                with app.state.jobs_lock:
+                    app.state.upload_jobs[job_id].update(
+                        {
+                            "current_page": page_num,
+                            "total_pages": total_pages,
+                            "percent": pct,
+                            "section": section,
+                        }
+                    )
+
+            try:
+                meta = engine.ingest_pdf_bytes(
+                    filename,
+                    content,
+                    force_reindex=force_reindex,
+                    progress_callback=_on_progress,
+                )
+                with app.state.jobs_lock:
+                    app.state.upload_jobs[job_id].update(
+                        {
+                            "status": "done",
+                            "percent": 100,
+                            "current_page": meta.total_pages,
+                            "total_pages": meta.total_pages,
+                            "section": "Complete",
+                            "document": meta.model_dump(),
+                        }
+                    )
+            except Exception as exc:
+                with app.state.jobs_lock:
+                    app.state.upload_jobs[job_id].update(
+                        {
+                            "status": "error",
+                            "error": f"Failed to parse PDF with PyMuPDF: {exc}",
+                        }
+                    )
+
+        threading.Thread(target=_worker, daemon=True).start()
+        return {"job_id": job_id}
+
+    @app.get("/api/jobs/{job_id}")
+    async def get_upload_job(job_id: str) -> dict:
+        with app.state.jobs_lock:
+            job = app.state.upload_jobs.get(job_id)
+            if job is None:
+                raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found.")
+            return dict(job)
 
     @app.get("/api/documents/{doc_id}/chunks")
     async def get_document_chunks(

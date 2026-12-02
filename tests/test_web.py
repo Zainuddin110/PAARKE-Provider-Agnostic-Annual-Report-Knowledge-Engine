@@ -76,3 +76,21 @@ def test_web_upload_list_inspect_and_query_flow(tmp_path: Path) -> None:
     assert body["found"] is True
     assert "4,588.70" in body["answer"]
     assert body["citations"][0]["page_number"] == 2
+
+    # 6. Async upload + job progress endpoint
+    import time
+    with pdf_path.open("rb") as fh:
+        async_up = client.post("/api/documents/upload-async", files={"file": ("sample.pdf", fh, "application/pdf")})
+    assert async_up.status_code == 200
+    job_id = async_up.json()["job_id"]
+    job_data = None
+    for _ in range(30):
+        jr = client.get(f"/api/jobs/{job_id}")
+        assert jr.status_code == 200
+        job_data = jr.json()
+        if job_data["status"] == "done":
+            break
+        time.sleep(0.1)
+    assert job_data is not None and job_data["status"] == "done"
+    assert job_data["percent"] == 100
+    assert job_data["document"]["total_pages"] == 4

@@ -120,3 +120,14 @@ def test_two_column_director_cards_preserve_column_reading_order(tmp_path: Path)
     # Each director heading must immediately precede their own bio, not the adjacent column's heading
     assert md.index("Brett Biggs") < md.index("Former CFO of Walmart Inc.") < md.index("Sheila Bonini")
     assert md.index("Christine M. McCarthy") < md.index("Former CFO of Walt Disney Company.") < md.index("Ashley McEvoy")
+
+
+def test_extract_pdf_invokes_progress_callback_per_page(tmp_path: Path) -> None:
+    pdf_path = create_sample_annual_report_pdf(tmp_path / "progress.pdf")
+    updates: list[tuple[int, int, str]] = []
+    pages = PyMuPDFExtractor().extract_pdf(
+        pdf_path,
+        progress_callback=lambda cur, tot, sec: updates.append((cur, tot, sec)),
+    )
+    assert len(pages) == 4
+    assert [(u[0], u[1]) for u in updates] == [(1, 4), (2, 4), (3, 4), (4, 4)]

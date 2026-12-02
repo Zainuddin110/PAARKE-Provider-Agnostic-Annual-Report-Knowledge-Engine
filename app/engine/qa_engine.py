@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable
 
 from app.config import Settings
 from app.engine.prompt import (
@@ -94,16 +95,19 @@ class AnnualReportQAEngine:
         filename: str,
         file_bytes: bytes,
         force_reindex: bool = False,
+        progress_callback: Callable[[int, int, str], None] | None = None,
     ) -> DocumentMetadata:
         """Save PDF locally, extract via PyMuPDF, chunk with table integrity, and index."""
         doc_id = self.store.compute_doc_id(file_bytes)
         if not force_reindex and self.store.has_index(doc_id):
             existing = self.store.get_metadata(doc_id)
             if existing is not None:
+                if progress_callback is not None:
+                    progress_callback(existing.total_pages, existing.total_pages, "Loaded existing index")
                 return existing
 
         pdf_path = self.store.save_pdf_bytes(doc_id, filename, file_bytes)
-        pages = self.extractor.extract_pdf(pdf_path)
+        pages = self.extractor.extract_pdf(pdf_path, progress_callback=progress_callback)
         chunks = self.chunker.chunk_pages(doc_id=doc_id, pages=pages)
         return self.store.save_index(doc_id=doc_id, filename=filename, pages=pages, chunks=chunks)
 
